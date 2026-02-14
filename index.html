@@ -1,0 +1,146 @@
+<script>
+    const firebaseConfig = { databaseURL: "https://legendchallenge-37b76-default-rtdb.europe-west1.firebasedatabase.app" };
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
+    let myId = "p_" + Math.random().toString(36).substr(2, 5);
+    let roomCode, myName, myScore = 0, qIdx = -1, tempChoice = -1, amIReady = false;
+
+    // بنك الأسئلة
+    const questionBank = [
+        {q: "ما هي الدولة الوحيدة في العالم التي لا تمتلك علماً مستطيلاً أو مربعاً؟", o: ["نيبال", "بوتان", "سويسرا", "الفاتيكان"], c: 0},
+        {q: "أي دولة كانت أول عضو ينسحب من الاتحاد الأوروبي (قبل بريكست)؟", o: ["النرويج", "جرينلاند", "آيسلندا", "الجزائر"], c: 1},
+        {q: "ما هي أصغر دولة في الكومنولث من حيث المساحة؟", o: ["ناورو", "توفالو", "المالديف", "مالطا"], c: 0},
+        {q: "كم عدد النجوم في علم الاتحاد الأوروبي؟", o: ["12", "15", "27", "10"], c: 0},
+        {q: "أي مدينة تعتبر العاصمة الإدارية للاتحاد الأفريقي؟", o: ["القاهرة", "أديس أبابا", "نيروبي", "لاغوس"], c: 1},
+        {q: "ما هو الرمز الذي يتوسط علم كازاخستان؟", o: ["صقر وشمس", "هلال ونجمة", "تنين", "أسد"], c: 0},
+        {q: "أي دولة يمر بها خط الاستواء وخط غرينتش معاً؟", o: ["غانا", "البرازيل", "إندونيسيا", "مالي"], c: 0},
+        {q: "ما هو العلم الوطني الوحيد الذي يصور سلاح كلاشينكوف؟", o: ["موزمبيق", "أنغولا", "فيتنام", "زيمبابوي"], c: 0},
+        {q: "أي دولة تمتلك أكبر عدد من الجزر في العالم؟", o: ["السويد", "إندونيسيا", "الفلبين", "اليابان"], c: 0},
+        {q: "ما هي الدولة التي تمتلك أطول حدود برية متواصلة مع دولة واحدة؟", o: ["كندا", "روسيا", "الصين", "البرازيل"], c: 0}
+    ];
+
+    let sessionQs = [];
+
+    function initRoom(type) {
+        myName = document.getElementById('p-name').value;
+        if(!myName) return alert("ادخل اسمك!");
+        roomCode = (type === 'create') ? Math.floor(1000 + Math.random() * 9000).toString() : document.getElementById('join-code').value;
+        document.getElementById('display-code').innerText = roomCode;
+        showScreen('lobby');
+
+        const roomRef = db.ref('rooms/' + roomCode);
+        roomRef.child('players/' + myId).set({ name: myName, score: 0, answered: false, ready: false });
+        roomRef.child('players/' + myId).onDisconnect().remove();
+
+        roomRef.on('value', (snap) => {
+            const data = snap.val();
+            if(!data) return;
+            const playersArr = data.players ? Object.entries(data.players) : [];
+            
+            // تحديث قائمة اللاعبين في اللوبي
+            document.getElementById('player-list').innerHTML = playersArr.map(([id, p]) => `
+                <div class="p-card"><span>${p.name}</span><span>${p.ready?'✅':'⌛'}</span></div>
+            `).join('');
+
+            const allReady = playersArr.length >= 2 && playersArr.every(([id, p]) => p.ready);
+            
+            // ضبط وقت البداية (15 ثانية) إذا كان الكل مستعداً
+            if(allReady && data.status !== 'playing' && !data.startTime) {
+                let indices = [...Array(questionBank.length).keys()].sort(() => Math.random() - 0.5).slice(0, 10);
+                roomRef.update({ startTime: Date.now() + 15000, questionOrder: indices });
+            }
+
+            // عرض العد التنازلي من 15 ثانية
+            if(data.startTime && data.status !== 'playing') {
+                let timeLeft = Math.round((data.startTime - Date.now()) / 1000);
+                if (timeLeft >= 0) {
+                    document.getElementById('countdown-box').innerText = timeLeft;
+                } else {
+                    document.getElementById('countdown-box').innerText = "انطلق!";
+                    // مسؤولية أول لاعب فقط تحديث الحالة لـ playing لمنع التكرار
+                    if (myId === playersArr[0][0]) {
+                        roomRef.update({ status: 'playing', currentQ: 0 });
+                    }
+                }
+            }
+
+            if(data.status === 'playing') {
+                sessionQs = data.questionOrder.map(idx => questionBank[idx]);
+                if(data.currentQ !== qIdx) {
+                    qIdx = data.currentQ;
+                    if(qIdx < 10) renderQuestion();
+                    else renderFinal(playersArr);
+                }
+                
+                const allAnswered = playersArr.every(([id, p]) => p.answered);
+                if(allAnswered && myId === playersArr[0][0]) {
+                    setTimeout(() => roomRef.update({ currentQ: qIdx + 1 }), 2500);
+                }
+                showScreen('game');
+            }
+        });
+    }
+
+    function toggleReady() {
+        amIReady = !amIReady;
+        db.ref('rooms/' + roomCode + '/players/' + myId).update({ ready: amIReady });
+        document.getElementById('ready-btn').innerText = amIReady ? "إلغاء الجاهزية" : "أنا مستعد ✅";
+    }
+
+    function renderQuestion() {
+        tempChoice = -1;
+        db.ref('rooms/' + roomCode + '/players/' + myId).update({ answered: false });
+        const q = sessionQs[qIdx];
+        document.getElementById('q-counter').innerText = `سؤال ${qIdx + 1}/10`;
+        document.getElementById('q-text').innerText = q.q;
+        document.getElementById('submit-btn').disabled = true;
+        document.getElementById('submit-btn').innerText = "تأكيد الإجابة";
+        document.getElementById('options').innerHTML = q.o.map((o, i) => `<div class="opt" id="opt-${i}" onclick="select(${i})">${o}</div>`).join('');
+        
+        let fill = document.getElementById('timer-fill');
+        fill.style.transition = 'none'; fill.style.width = '100%';
+        setTimeout(() => { fill.style.transition = 'width 15s linear'; fill.style.width = '0%'; }, 100);
+    }
+
+    function select(i) {
+        if(document.getElementById('submit-btn').innerText === "تم الإرسال") return;
+        tempChoice = i;
+        document.querySelectorAll('.opt').forEach(el => el.classList.remove('selected'));
+        document.getElementById('opt-'+i).classList.add('selected');
+        document.getElementById('submit-btn').disabled = false;
+    }
+
+    function processAnswer() {
+        const correct = sessionQs[qIdx].c;
+        document.querySelectorAll('.opt').forEach((el, i) => {
+            if(i === correct) el.classList.add('correct');
+            if(i === tempChoice && i !== correct) el.classList.add('incorrect');
+        });
+        if(tempChoice === correct) {
+            myScore += 100;
+            document.getElementById('score-live').innerText = `نقاطي: ${myScore}`;
+        }
+        document.getElementById('submit-btn').disabled = true;
+        document.getElementById('submit-btn').innerText = "تم الإرسال";
+        db.ref('rooms/' + roomCode + '/players/' + myId).update({ score: myScore, answered: true });
+    }
+
+    function renderFinal(players) {
+        showScreen('result');
+        const sorted = Object.values(players).map(p => p[1]).sort((a,b) => b.score - a.score);
+        document.getElementById('leaderboard').innerHTML = sorted.map((p, i) => `
+            <div class="p-card" style="border: 2px solid ${i===0?'var(--accent)':'#333'}">
+                <span>${i+1}. ${p.name} ${i===0?'👑':''}</span>
+                <span>${p.score} نقطة</span>
+            </div>
+        `).join('');
+    }
+
+    function showScreen(id) {
+        document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+        document.getElementById(id).classList.add('active');
+    }
+</script>
+
+    // ... (بقية الدوال renderQuestion و processAnswer كما هي)
